@@ -387,6 +387,20 @@
     await invoke('cleanup_run', { op: 'restore', id: n.action });
   }
 
+  // Archive any project from the map: same zip -> verify -> Recycle Bin -> ghost node path as the Cleanup tab.
+  let archiveAsk = $state(''); // node id whose confirm box is open
+  let archiving = $state(''); // job id of the archive started here
+  let archiveErr = $state('');
+  async function archiveProject(n) {
+    archiveErr = '';
+    try {
+      archiving = await invoke('cleanup_run', { op: 'archive', path: n.path, kind: 'project', label: `Archive ${n.label}` });
+      archiveAsk = '';
+    } catch (e) {
+      archiveErr = String(e);
+    }
+  }
+
   function unpinSelected() {
     engine.unpin(selected);
     pinnedCount = Object.keys(layout.pinned).length;
@@ -561,6 +575,12 @@
     invoke('load_layout').then((saved) => { if (alive) start(saved); });
     import('@tauri-apps/api/event').then(({ listen }) =>
       listen('cleanup-done', (e) => {
+        if (archiving && e.payload.job === archiving) {
+          archiving = '';
+          if (e.payload.ok) onchanged?.();
+          else archiveErr = e.payload.message;
+          return;
+        }
         if (!restoring) return;
         restoring = '';
         if (e.payload.ok) onchanged?.();
@@ -704,7 +724,21 @@
       {#if sel.kind === 'archived' && sel.action}
         <button disabled={!!restoring} onclick={() => restoreArchived(sel)}>{restoring === sel.action ? 'Restoring…' : '↩ Restore'}</button>
       {/if}
+      {#if sel.kind === 'project' && sel.path}
+        <button disabled={!!archiving} onclick={() => { archiveErr = ''; archiveAsk = archiveAsk === sel.id ? '' : sel.id; }}>{archiving ? 'Archiving…' : '🗄 Archive…'}</button>
+      {/if}
     </div>
+    {#if sel.kind === 'project' && archiveAsk === sel.id && !archiving}
+      <div class="confirm">
+        <p>Zips <b class:pvt={privacy.on}>{pv(sel.label)}</b> ({fmtBytes(sel.size)}) into your Archive folder under <code>Projects</code>, checks every file in the zip, then sends the original folder to the Recycle Bin. It stays on the map as a faded dot you can Restore any time.</p>
+        {#if sel.newest && Date.now() / 1000 - sel.newest < 30 * 86400}<p class="warn">Changed {fmtAgo(sel.newest)}. Close anything that has it open first.</p>{/if}
+        <div class="row">
+          <button class="primary" onclick={() => archiveProject(sel)}>Archive</button>
+          <button onclick={() => (archiveAsk = '')}>Cancel</button>
+        </div>
+      </div>
+    {/if}
+    {#if archiveErr}<p class="bad small">{archiveErr}</p>{/if}
     {#if neighbors.up.length}
       <h3>Lives in</h3>
       {#each neighbors.up as n (n.id)}
@@ -791,6 +825,10 @@
   .row button.primary { background: #134e4a; border-color: #2dd4bf; color: #ccfbf1; }
   .row button.armed { border-color: #fbbf24; color: #fbbf24; background: #2a2108; }
   .note { font-size: 12px; color: #5eead4; margin: 2px 0 6px; }
+  .confirm { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin: 0 0 8px; font-size: 12px; line-height: 1.45; }
+  .confirm p { margin: 0 0 6px; }
+  .confirm code { font-size: 11px; }
+  .warn { color: #fbbf24; }
   h3 { font-size: 11px; text-transform: uppercase; letter-spacing: 1.2px; color: var(--muted); margin: 16px 0 6px; }
   h3.first { margin-top: 2px; }
   .nb { display: flex; align-items: center; gap: 8px; width: 100%; padding: 5px 6px; border-radius: 6px; font-size: 12.5px; }
