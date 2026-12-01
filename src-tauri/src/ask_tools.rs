@@ -1,7 +1,8 @@
 //! v0.7 Ask Claude: the read-only tools Claude may use to look at the index.
 //!
 //! Every tool returns metadata only: folder / file / app names, paths, sizes and dates. Nothing
-//! here reads file contents, and nothing changes anything. The same tools are offered over the
+//! here reads file contents, and nothing changes anything (the agent's `propose_*` tools in agent.rs
+//! only save an approval card). The same tools are offered over the
 //! Anthropic API (ask.rs) and to Claude Code as a local MCP server (`cartographer --mcp`).
 
 use crate::{backups, cleanup, graph, health, history, projects};
@@ -39,7 +40,7 @@ fn obj(props: Value, required: &[&str]) -> Value {
 
 /// Tool definitions (name, description, JSON schema).
 pub fn specs() -> Vec<Value> {
-    vec![
+    let mut v = vec![
         json!({
             "name": "overview",
             "description": "Start here. The PC at a glance: each drive's size, free space and scan age, the biggest top-level folders per drive, how many projects / games / apps were found, and backup status.",
@@ -88,10 +89,15 @@ pub fn specs() -> Vec<Value> {
             "description": "What changed recently: folders that grew, shrank, appeared or were deleted (from daily snapshots), apps and games installed or updated, and big files added or changed.",
             "input_schema": obj(json!({ "days": { "type": "integer", "description": "How many days back, e.g. 1, 7, 30 (0 = all history)" } }), &["days"]),
         }),
-    ]
+    ];
+    v.extend(crate::agent::specs());
+    v
 }
 
 pub fn run(c: &mut Connection, name: &str, input: &Value) -> Result<Value, String> {
+    if crate::agent::is_tool(name) {
+        return crate::agent::tool(name, input);
+    }
     let e = |x: rusqlite::Error| x.to_string();
     match name {
         "overview" => overview(c).map_err(e),

@@ -308,7 +308,7 @@
         <button class:on={tab === 'cleanup'} onclick={() => (tab = 'cleanup')} title={cleanupBusy ? `Working: ${cleanupBusy}${cleanupQueued ? `, ${cleanupQueued} queued` : ''}` : undefined}>Cleanup{#if cleanupBusy}<span class="busy"></span>{#if cleanupQueued}<em class="qn">+{cleanupQueued}</em>{/if}{/if}</button>
         <button class:on={tab === 'projects'} onclick={() => (tab = 'projects')}>Projects</button>
         <button class:on={tab === 'timeline'} onclick={() => (tab = 'timeline')}>Timeline</button>
-        <button class:on={tab === 'ask'} onclick={() => (tab = 'ask')}>✦ Ask</button>
+        <button class:on={tab === 'ask'} onclick={() => (tab = 'ask')}>✦ Agent</button>
         <button class:on={tab === 'health'} onclick={() => (tab = 'health')}>Health{#if healthCount}<span class="badge">{healthCount}</span>{/if}</button>
       </div>
       {#if tab === 'space' && view}

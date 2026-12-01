@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod agent;
 mod ask;
 mod ask_tools;
 mod db;
@@ -579,11 +580,55 @@ fn ask_new(state: State<AppState>) {
 fn ask_question(app: AppHandle, state: State<AppState>, question: String) -> Result<ask::Answer, String> {
     let s = idle::load();
     if !s.ask_ok {
-        return Err("Turn on Ask Claude first.".into());
+        return Err("Turn on the PC Agent first.".into());
     }
     let mut convo = state.convo.try_lock().map_err(|_| "Claude is still answering the last question.".to_string())?;
     let emit = |st: &ask::Step| { let _ = app.emit("ask-step", st.clone()); };
     ask::ask(&state.db_path, &mut convo, &question, &s.ask_backend, &emit)
+}
+
+// ---------------------------------------------------------------- PC Agent actions
+
+#[tauri::command(async)]
+fn agent_actions() -> Vec<agent::Proposal> {
+    agent::list()
+}
+
+/// Runs an approved action; each step is sent as an "agent-action" event.
+#[tauri::command(async)]
+fn agent_approve(app: AppHandle, id: String) -> Result<agent::Proposal, String> {
+    let emit = |p: &agent::Proposal| { let _ = app.emit("agent-action", p.clone()); };
+    agent::approve(&id, &emit)
+}
+
+#[tauri::command(async)]
+fn agent_dismiss(id: String) -> Result<agent::Proposal, String> {
+    agent::dismiss(&id)
+}
+
+#[tauri::command(async)]
+fn agent_relocate(id: String, location: String) -> Result<agent::Proposal, String> {
+    agent::relocate(&id, &location)
+}
+
+#[tauri::command(async)]
+fn agent_undo(id: String) -> Result<agent::Proposal, String> {
+    agent::undo(&id)
+}
+
+#[tauri::command(async)]
+fn agent_locations() -> serde_json::Value {
+    agent::locations()
+}
+
+#[tauri::command(async)]
+fn agent_handbook() -> String {
+    agent::handbook()
+}
+
+#[tauri::command(async)]
+fn agent_save_handbook(text: String) -> Result<(), String> {
+    agent::save_handbook(&text)
 }
 
 /// The map's layout (forces, radiate/pull/push points, pinned and last positions).
@@ -767,6 +812,26 @@ fn main() {
             return;
         }
         Some("--mcp") => std::process::exit(ask::mcp_server()),
+        Some("--agent-selftest") => {
+            let out = args.get(2).cloned().unwrap_or_else(|| "agent-selftest.txt".into());
+            let _ = std::fs::write(out, agent::selftest());
+            return;
+        }
+        Some("--agent-approve") => {
+            // testing: `--agent-approve <id> out.json` runs a waiting action like the Approve button
+            let id = args.get(2).cloned().unwrap_or_default();
+            let out = args.get(3).cloned().unwrap_or_else(|| "agent.json".into());
+            let v = match agent::approve(&id, &|_| {}) { Ok(p) => serde_json::to_value(&p).unwrap_or_default(), Err(e) => serde_json::json!({ "error": e }) };
+            let _ = std::fs::write(out, serde_json::to_vec_pretty(&v).unwrap_or_default());
+            return;
+        }
+        Some("--agent-undo") => {
+            let id = args.get(2).cloned().unwrap_or_default();
+            let out = args.get(3).cloned().unwrap_or_else(|| "agent.json".into());
+            let v = match agent::undo(&id) { Ok(p) => serde_json::to_value(&p).unwrap_or_default(), Err(e) => serde_json::json!({ "error": e }) };
+            let _ = std::fs::write(out, serde_json::to_vec_pretty(&v).unwrap_or_default());
+            return;
+        }
         Some("--ask") => {
             // testing: `--ask "question" out.json [auto|claude_code|api]`
             let q = args.get(2).cloned().unwrap_or_default();
@@ -782,7 +847,10 @@ fn main() {
         Some("--tool") => {
             // testing: `--tool name '{json}' out.json`
             let name = args.get(2).cloned().unwrap_or_default();
-            let input: serde_json::Value = serde_json::from_str(args.get(3).map(|s| s.as_str()).unwrap_or("{}")).unwrap_or_default();
+            // the JSON, or @file holding it (Windows command lines mangle quotes)
+            let raw = args.get(3).cloned().unwrap_or_else(|| "{}".into());
+            let raw = match raw.strip_prefix('@') { Some(f) => std::fs::read_to_string(f).unwrap_or_default(), None => raw };
+            let input: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
             let out = args.get(4).cloned().unwrap_or_else(|| "tool.json".into());
             if let Ok(mut c) = db::open(&helper::data_dir().join("index.db")) {
                 let t = Instant::now();
@@ -898,7 +966,7 @@ fn main() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![drives, scans, view, graph, health_report, get_settings, set_settings, show_status, show_preview, show_exit, backup_report, cleanup_report, cleanup_hide, cleanup_unhide_all, cleanup_run, cleanup_jobs, cleanup_ack, cleanup_unqueue, open_uninstall, load_layout, save_layout, reset_layout, is_scanning, start_scan, helper_status, set_fast_scan, reveal, open_path, timeline, projects_report, open_in_editor, open_terminal, open_url, ask_status, ask_set_key, ask_new, ask_question, screensaver_status, screensaver_install])
+        .invoke_handler(tauri::generate_handler![drives, scans, view, graph, health_report, get_settings, set_settings, show_status, show_preview, show_exit, backup_report, cleanup_report, cleanup_hide, cleanup_unhide_all, cleanup_run, cleanup_jobs, cleanup_ack, cleanup_unqueue, open_uninstall, load_layout, save_layout, reset_layout, is_scanning, start_scan, helper_status, set_fast_scan, reveal, open_path, timeline, projects_report, open_in_editor, open_terminal, open_url, ask_status, ask_set_key, ask_new, ask_question, agent_actions, agent_approve, agent_dismiss, agent_relocate, agent_undo, agent_locations, agent_handbook, agent_save_handbook, screensaver_status, screensaver_install])
         .build(tauri::generate_context!())
         .expect("error while building Cartographer");
 

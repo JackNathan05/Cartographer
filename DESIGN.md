@@ -215,6 +215,7 @@ Rust is a good fit for the scanner and file actions (speed + safety).
 | **v0.5** | Health dashboard (replaces monthly report). Change-journal live updates. |
 | **v0.6** | **Project cards + Timeline.** |
 | **v0.7** | **Ask Claude, `.scr` screensaver, installer.** |
+| **v0.8** | **PC Agent**: Ask Claude can propose actions (new project, push repos) that run only after you approve; editable PC handbook. Next: filing Downloads, semester setup, cleanup from chat, routines. |
 | **Later** | NAS / other machines (once the NAS is set up). |
 
 *(Show mode could move earlier if we want something to show off sooner.)*
@@ -317,3 +318,15 @@ Rust is a good fit for the scanner and file actions (speed + safety).
 | Screensaver | Done (screensaver.rs): `Cartographer.scr` (a copy of the exe) handles /s /p /c. /s draws Show mode itself and quits on input: Windows runs screensavers on a separate "Screen-saver" desktop where the tray app's windows can't be seen (an earlier hand-off to the tray app showed only black), so the .scr skips the single-instance rule, uses its own WebView2 profile (`EBWebView-screensaver`) and starts no tray, watcher or background work. Waking is instant: a 30 ms input check (any key/click/scroll, or the pointer moving >8 px) ends the process with TerminateProcess, and a kill-on-close job object takes its WebView2 processes with it (Windows only switches back once every process on the screensaver desktop is gone). Create `scr-debug` in the data folder to log what the input check sees. While Windows is set to use it, the tray app's own idle timer stays off; the tray app refreshes the .scr copy after updates. Sidebar button opens Windows' Screen Saver Settings with it selected (`desk.cpl,InstallScreenSaver`); the user confirms there |
 | Installer | Configured: NSIS, per-user, license page, uninstall hook removes the Run key and (UAC) the fast-scan helper |
 | Later | NAS / other machines |
+
+### v0.8 status (2026-11-30): PC Agent
+| Item | State |
+|---|---|
+| Approval model | Done (agent.rs). Claude's `propose_*` tools never change anything: they validate the request, work out the exact steps and save a proposal (`<data>\agent\actions\<id>.json`). The Agent tab shows it as a card (plan, warnings, Approve / Dismiss); Cartographer itself runs the steps after Approve, logs each one (live via the `agent-action` event) and tells Claude what happened at the start of the next question (`[Cartographer] …` notes). Same request within 10 min reuses the waiting card; a card runs at most once. Claude Code keeps its own tools off, so it still can't touch files or run commands |
+| Handbook | Done: `<data>\agent\handbook.md` (created with a default describing this PC's folders, backups and rules), editable from the Agent tab, appended to the system prompt every conversation |
+| New project | Done: `project_locations` lists the Projects folder and its category folders (no .git, no build files / README, at least one repo inside: Computer, Roblox); Claude asks which one when categories exist; the card has a location picker. Runs: folder, README, template .gitignore (blank / Python / Node / Next.js / Rust / Tauri / Roblox, always ignoring .env and keys), `git init -b main` + first commit, `gh repo create <login>/<slug> --private --source . --push`, open in VS Code / Cursor. Refuses paths outside Projects, `..`, reserved / invalid names, existing folders or repos. Undo = folder to the Recycle Bin, only while untouched (1 commit, clean); the GitHub repo is left for the user to delete (link to its settings) |
+| Push repos | Done: per repo, optional "Save work in progress" commit (screened: .env / key / credential files, text with token-like strings, files > 95 MB), private repo for repos with no remote, someone else's `origin` renamed to `upstream` first, then push (`-u` when there's no upstream). Skips blocked repos with the reason |
+| GitHub | Uses the GitHub CLI (`gh`), signed in once by the user (`gh auth login`); Cartographer never handles the token. Status shown in the Agent settings |
+| Tests | `--agent-selftest` (15 checks: names, slugs, locations, secrets, tokens, URLs, templates); `--tool <name> @input.json out.json`; `--agent-approve <id>` / `--agent-undo <id>`. A create → approve → undo round trip and the refusal cases were run on throwaway folders |
+| Next (Phase 2) | File Downloads into School / Work / Personal; semester setup (class folders, last semester to Past Classes); queue Cleanup jobs from chat; phone / SD import into E:\Media |
+| Later (Phase 3) | Weekly digest (unpushed repos, Downloads size, backup age), tray quick-chat hotkey, Mac + NAS awareness |

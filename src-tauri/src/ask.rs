@@ -22,15 +22,27 @@ pub const MODEL: &str = "claude-opus-5-5";
 const API_URL: &str = "https://api.anthropic.com/v1/messages";
 const NO_WINDOW: u32 = 0x0800_0000;
 
-pub const SYSTEM: &str = "You are Cartographer's assistant, built into a Windows app that maps the user's PC: drives, folders, projects, games, apps and backups. Answer questions about this PC using the tools, which read Cartographer's local index (names, paths, sizes and dates only; you cannot see file contents).
+pub const SYSTEM: &str = "You are the PC Agent built into Cartographer, a Windows app that maps the user's PC: drives, folders, projects, games, apps and backups. Answer questions about this PC with the read tools, which read Cartographer's local index (names, paths, sizes and dates only; you cannot see file contents), and when the user wants something done, propose it with an action tool.
 
 How to work:
 - Look things up before answering; don't guess sizes or paths. Start with `overview` when you need the big picture.
 - Be concrete: name the folders, give sizes and dates, and add up totals when the user asks how much space they could free.
-- You cannot change anything. When something could be cleaned up, say what you'd suggest and point the user to Cartographer's Cleanup tab (archive is reversible: a verified zip; delete goes to the Recycle Bin; apps and games should be uninstalled, never deleted).
-- Be careful with deletion advice: never suggest removing Windows, Program Files, AppData of installed apps, or anything that isn't backed up without saying so plainly.
 - Write full Windows paths exactly as the tools give them, inside backticks (`C:\\Users\\...`), so the app can turn them into links.
-- Keep answers short and easy to scan: a one-line answer first, then a short list if needed. Use plain language.";
+- Keep answers short and easy to scan: a one-line answer first, then a short list if needed. Use plain language.
+
+Actions:
+- Tools whose names start with `propose_` never change anything themselves. Each one puts an approval card in the chat with the exact steps, and Cartographer does the work only when the user presses Approve. So never say an action is done or started: say briefly what the card will do and that it's waiting for their approval. Make one proposal per request, and don't propose the same thing twice.
+- What you can do so far: create a new project (folder, README, .gitignore, git, private GitHub repo, open in the editor) and push repos to GitHub (commit work in progress, create private repos for repos with no GitHub link, push). For anything else, say it isn't something you can do yet and tell the user how to do it themselves.
+- New project: call `project_locations` first. If the Projects folder has category folders, ask the user whether the project belongs in one of them or directly in Projects (list the categories by name), unless they already said. Then propose. Pick the template from what they said (blank if unknown). The card also lets them change the location before approving.
+- Pushing: use `projects` to see which repos have no remote, unpushed commits or uncommitted changes; if it's unclear whether to include uncommitted work, ask.
+- Cleanup (archive / delete / uninstall) stays in Cartographer's Cleanup tab: say what you'd suggest and point the user there. Archive is reversible (a verified zip); delete goes to the Recycle Bin; apps and games should be uninstalled, never deleted. Never suggest removing Windows, Program Files, AppData of installed apps, or anything that isn't backed up without saying so plainly.
+- Lines starting with [Cartographer] in the user's message are notes from the app about what happened to earlier cards (approved, failed, dismissed, undone).
+- Follow the user's handbook below: it describes how this PC is organized and their rules.";
+
+/// The system prompt plus the user's handbook.
+pub fn system() -> String {
+    format!("{SYSTEM}\n\n<handbook>\n{}\n</handbook>", crate::agent::handbook())
+}
 
 // ---------------------------------------------------------------- API key (DPAPI)
 
@@ -107,10 +119,11 @@ pub struct Status {
     pub claude_code: bool,
     pub api_key: Option<String>,
     pub model: &'static str,
+    pub github: crate::agent::GhStatus,
 }
 
 pub fn status() -> Status {
-    Status { claude_code: claude_code_path().is_some(), api_key: key_hint(), model: MODEL }
+    Status { claude_code: claude_code_path().is_some(), api_key: key_hint(), model: MODEL, github: crate::agent::gh_status() }
 }
 
 // ---------------------------------------------------------------- one question
@@ -153,12 +166,35 @@ pub fn ask(
         _ => claude_code_path().is_some(), // "auto": Claude Code when installed, else the API key
     };
     let t0 = Instant::now();
-    let mut a = if use_cc {
-        ask_claude_code(convo, question, on_step)?
+    // tell Claude what happened to its earlier cards since the last answer
+    let notes = crate::agent::take_notes();
+    let sent = if notes.is_empty() {
+        question.to_string()
     } else {
-        let key = load_key().ok_or("Add an Anthropic API key first (or install Claude Code).")?;
-        ask_api(db, &key, convo, question, on_step)?
+        format!("{}
+
+{question}", notes.iter().map(|n| format!("[Cartographer] {n}")).collect::<Vec<_>>().join("
+"))
     };
+    let r = if use_cc {
+        ask_claude_code(convo, &sent, on_step)
+    } else {
+        match load_key() {
+            Some(key) => ask_api(db, &key, convo, &sent, on_step),
+            None => Err("Add an Anthropic API key first (or install Claude Code).".into()),
+        }
+    };
+    let mut a = match r {
+        Ok(a) => a,
+        Err(e) => {
+            // keep the notes for the next try
+            for n in notes {
+                crate::agent::requeue_note(n);
+            }
+            return Err(e);
+        }
+    };
+    let question = sent.as_str();
     a.seconds = t0.elapsed().as_secs_f64();
     convo.turns.push((question.to_string(), a.text.clone()));
     Ok(a)
@@ -213,6 +249,7 @@ fn post(key: &str, body: &Value) -> Result<Value, String> {
 fn ask_api(db: &Path, key: &str, convo: &mut Conversation, question: &str, on_step: &dyn Fn(&Step)) -> Result<Answer, String> {
     let mut conn = crate::db::open(db).map_err(|e| e.to_string())?;
     let tools = ask_tools::specs();
+    let system = system();
     convo.messages.push(json!({ "role": "user", "content": question }));
     let (mut tin, mut tout) = (0u64, 0u64);
     let mut steps = Vec::new();
@@ -220,7 +257,7 @@ fn ask_api(db: &Path, key: &str, convo: &mut Conversation, question: &str, on_st
         let body = json!({
             "model": MODEL,
             "max_tokens": 16000,
-            "system": [{ "type": "text", "text": SYSTEM, "cache_control": { "type": "ephemeral" } }],
+            "system": [{ "type": "text", "text": system, "cache_control": { "type": "ephemeral" } }],
             "tools": tools,
             "thinking": { "type": "adaptive" },
             "output_config": { "effort": "medium" },
@@ -296,7 +333,8 @@ fn ask_claude_code(convo: &Conversation, question: &str, on_step: &dyn Fn(&Step)
         .args(["--strict-mcp-config", "--mcp-config"])
         .arg(&cfg)
         .args(["--allowedTools", "mcp__cartographer"])
-        .args(["--system-prompt", SYSTEM])
+        .arg("--system-prompt")
+        .arg(system())
         .current_dir(&dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
