@@ -435,6 +435,11 @@ fn unique(p: PathBuf) -> PathBuf {
 
 /// Zip `path` into the archive folder, verify it, then send the original to the Recycle Bin.
 pub fn archive(path: &str, item_kind: &str, prog: &Progress) -> Result<Action, String> {
+    archive_with(path, item_kind, prog, false)
+}
+
+/// `permanent`: delete the originals instead of using the Recycle Bin (for folders too big for it).
+pub fn archive_with(path: &str, item_kind: &str, prog: &Progress, permanent: bool) -> Result<Action, String> {
     use zip::write::SimpleFileOptions;
     allowed(path)?;
     let src = PathBuf::from(norm(path));
@@ -502,6 +507,48 @@ pub fn archive(path: &str, item_kind: &str, prog: &Progress) -> Result<Action, S
     let failed = std::sync::Mutex::new(None::<String>);
     let stop = std::sync::atomic::AtomicBool::new(false);
     let opts = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated).large_file(true);
+    // Already-compressed data barely shrinks; store it as-is (much faster).
+    let stored = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored).large_file(true);
+    let opts_for = |rel: &str| {
+        let ext = rel.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+        const DONE: &[&str] = &["zip", "7z", "rar", "gz", "xz", "zst", "bz2", "jpg", "jpeg", "png", "webp", "heic", "gif",
+            "mp4", "mov", "mkv", "webm", "avi", "mp3", "m4a", "aac", "ogg", "flac", "pt", "pth", "safetensors", "ckpt",
+            "bin", "onnx", "gguf", "npz", "parquet", "pdf", "docx", "xlsx", "pptx", "jar", "apk", "whl", "pack", "msi"];
+        if DONE.contains(&ext.as_str()) { stored } else { opts }
+    };
+    // Joining part files with the zip crate's merge_archive corrupts archives past 4 GB (zip64 offsets),
+    // so big archives are written as one zip in one pass. Small ones keep the faster multi-core path.
+    if total >= 3 << 30 {
+        let result = (|| -> Result<(), String> {
+            let f = File::create(&zip_path).map_err(|e| e.to_string())?;
+            let mut zw = zip::ZipWriter::new(io::BufWriter::with_capacity(4 << 20, f));
+            for d in &dirs {
+                zw.add_directory(d.as_str(), opts).map_err(|e| e.to_string())?;
+            }
+            let mut buf = vec![0u8; 4 << 20];
+            let mut done = 0u64;
+            for (p, rel, _) in &files {
+                zw.start_file(rel.as_str(), opts_for(rel)).map_err(|e| e.to_string())?;
+                let mut r = File::open(p).map_err(|e| format!("Couldn't open {rel}: {e} (is it open in another app?)"))?;
+                loop {
+                    let n = r.read(&mut buf).map_err(|e| format!("Couldn't read {rel}: {e}"))?;
+                    if n == 0 {
+                        break;
+                    }
+                    zw.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+                    done += n as u64;
+                }
+                (prog.report)("zipping (one pass, large archive)", done.min(total), total);
+            }
+            let mut inner = zw.finish().map_err(|e| e.to_string())?;
+            inner.flush().map_err(|e| e.to_string())?;
+            Ok(())
+        })();
+        if let Err(e) = result {
+            let _ = std::fs::remove_file(&zip_path);
+            return Err(format!("Archiving stopped, nothing was removed. {e}"));
+        }
+    } else {
     std::thread::scope(|sc| {
         for (k, (_, idx)) in batches.iter().enumerate() {
             let (part, files, done, failed, stop) = (&parts[k], &files, &done, &failed, &stop);
@@ -515,7 +562,7 @@ pub fn archive(path: &str, item_kind: &str, prog: &Progress) -> Result<Action, S
                             return Ok(());
                         }
                         let (p, rel, _) = &files[i];
-                        zw.start_file(rel.as_str(), opts).map_err(|e| e.to_string())?;
+                        zw.start_file(rel.as_str(), opts_for(rel)).map_err(|e| e.to_string())?;
                         let mut r = File::open(p).map_err(|e| format!("Couldn't open {rel}: {e} (is it open in another app?)"))?;
                         loop {
                             let n = r.read(&mut buf).map_err(|e| format!("Couldn't read {rel}: {e}"))?;
@@ -570,6 +617,7 @@ pub fn archive(path: &str, item_kind: &str, prog: &Progress) -> Result<Action, S
     if let Err(e) = result {
         let _ = std::fs::remove_file(&zip_path);
         return Err(format!("Archiving stopped, nothing was removed. {e}"));
+    }
     }
 
     // 3. verify (also on every core): every file present, same sizes, CRC checked by reading
@@ -638,7 +686,20 @@ pub fn archive(path: &str, item_kind: &str, prog: &Progress) -> Result<Action, S
         return Err(format!("The zip didn't check out, so nothing was removed. {e}"));
     }
 
-    // 4. originals to the Recycle Bin
+    // 4. originals to the Recycle Bin (or, when asked, deleted for good: the verified zip is the copy)
+    if permanent {
+        (prog.report)("deleting the originals", total, total);
+        if let Err(e) = remove_tree(&src) {
+            if src.exists() && files.iter().all(|(p, _, _)| p.exists()) {
+                let _ = std::fs::remove_file(&zip_path);
+                return Err(format!("The zip checked out, but the originals couldn't be deleted ({e}). Nothing was changed: close anything using it and try again."));
+            }
+            // partly deleted: keep the zip and log it so Restore still works, but say so
+            log_archive(path, item_kind, &name, &zip_path, files.len(), total)?;
+            return Err(format!("Archived and verified, but some originals couldn't be deleted ({e}); they're still in {}.", src.display()));
+        }
+        return log_archive(path, item_kind, &name, &zip_path, files.len(), total);
+    }
     (prog.report)("moving originals to the Recycle Bin", total, total);
     if let Err(e) = trash::delete(&src) {
         if src.exists() {
@@ -653,18 +714,40 @@ pub fn archive(path: &str, item_kind: &str, prog: &Progress) -> Result<Action, S
         }
         // the originals did go: carry on and log the archive
     }
+    log_archive(path, item_kind, &name, &zip_path, files.len(), total)
+}
 
-    let zip_bytes = std::fs::metadata(&zip_path).map(|m| m.len()).unwrap_or(0);
+fn log_archive(path: &str, item_kind: &str, name: &str, zip_path: &Path, files: usize, total: u64) -> Result<Action, String> {
+    let zip_bytes = std::fs::metadata(zip_path).map(|m| m.len()).unwrap_or(0);
     let a = Action {
         id: format!("{:x}", now() * 1000 + (zip_bytes % 1000) as i64),
-        time: now(), kind: "archive".into(), name, item_kind: item_kind.into(),
+        time: now(), kind: "archive".into(), name: name.to_string(), item_kind: item_kind.into(),
         from: norm(path), to: Some(zip_path.to_string_lossy().to_string()),
-        files: files.len() as u64, bytes: total, zip_bytes, verified: true, restored: None,
+        files: files as u64, bytes: total, zip_bytes, verified: true, restored: None,
     };
     let mut s = load_state();
     s.actions.push(a.clone());
     save_state(&s)?;
     Ok(a)
+}
+
+/// Delete a folder for good, clearing read-only flags (git objects) and never following junctions/links.
+fn remove_tree(p: &Path) -> std::io::Result<()> {
+    let md = std::fs::symlink_metadata(p)?;
+    if md.is_dir() && !is_reparse(&md) {
+        for e in std::fs::read_dir(p)? {
+            remove_tree(&e?.path())?;
+        }
+        std::fs::remove_dir(p)
+    } else {
+        let mut perm = md.permissions();
+        if perm.readonly() {
+            #[allow(clippy::permissions_set_readonly_false)]
+            perm.set_readonly(false);
+            let _ = std::fs::set_permissions(p, perm);
+        }
+        if md.is_dir() { std::fs::remove_dir(p) } else { std::fs::remove_file(p) }
+    }
 }
 
 /// Send a file / folder to the Recycle Bin and log it.

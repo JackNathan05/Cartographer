@@ -799,6 +799,27 @@ fn main() {
             let _ = std::fs::OpenOptions::new().create(true).append(true).open(out).and_then(|mut f| { use std::io::Write; f.write_all(res.as_bytes()) });
             return;
         }
+        Some("--archive-now") => {
+            // `--archive-now <path> <project|download|other> <out.txt> [--delete-originals]`: a real archive,
+            // logged like one from the Cleanup tab (close the app first so its cleanup.json isn't overwritten).
+            // --delete-originals deletes them for good after the zip is verified (folders too big for the Recycle Bin).
+            let (src, kind, out) = (args.get(2).cloned().unwrap_or_default(), args.get(3).cloned().unwrap_or_else(|| "project".into()), args.get(4).cloned().unwrap_or_else(|| "archive-now.txt".into()));
+            let permanent = args.iter().any(|a| a == "--delete-originals");
+            let log = std::sync::Mutex::new(String::new());
+            let report = |phase: &str, done: u64, total: u64| {
+                let mut l = log.lock().unwrap();
+                if !l.ends_with(&format!("{phase}\n")) { l.push_str(&format!("{phase}\n")); }
+                let _ = (done, total);
+            };
+            let prog = cleanup::Progress { report: &report };
+            let t = Instant::now();
+            let res = match cleanup::archive_with(&src, &kind, &prog, permanent) {
+                Ok(a) => format!("OK id={} files={} bytes={} zip={} zip_bytes={} secs={:.0}\n", a.id, a.files, a.bytes, a.to.unwrap_or_default(), a.zip_bytes, t.elapsed().as_secs_f64()),
+                Err(e) => format!("FAIL {e}\n"),
+            };
+            let _ = std::fs::write(out, format!("{}{res}", log.lock().unwrap()));
+            return;
+        }
         Some("--queue-selftest") => {
             let dir = args.get(2).cloned().unwrap_or_else(|| "selftest-archive".into());
             let out = args.get(3).cloned().unwrap_or_else(|| "queue-selftest.txt".into());
