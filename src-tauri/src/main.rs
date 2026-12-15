@@ -285,6 +285,12 @@ fn cleanup_changed(emit: &Emit) {
     emit("cleanup-jobs", serde_json::to_value(cleanup_snapshot()).unwrap_or_default());
 }
 
+/// How much the Recycle Bin on `path`'s drive holds, in bytes (None if Windows won't say).
+#[tauri::command]
+fn recycle_capacity(path: String) -> Option<u64> {
+    cleanup::recycle_capacity(&path)
+}
+
 #[tauri::command]
 fn cleanup_jobs() -> CleanupJobs {
     cleanup_snapshot()
@@ -373,6 +379,9 @@ fn cleanup_worker(emit: Emit, first: CleanupJob) {
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match t.op.as_str() {
             "archive" => cleanup::archive(path, kind, &prog)
                 .map(|a| format!("Archived {} ({} files) to {}", a.name, a.files, a.to.unwrap_or_default())),
+            // too big for the Recycle Bin: the originals are deleted for good once the zip checks out
+            "archive_delete" => cleanup::archive_with(path, kind, &prog, true)
+                .map(|a| format!("Archived {} ({} files) to {} and deleted the originals", a.name, a.files, a.to.unwrap_or_default())),
             "delete" => cleanup::delete(path, kind).map(|a| format!("{} is in the Recycle Bin", a.name)),
             "restore" => cleanup::restore(id, &prog).map(|p| format!("Restored to {p}")),
             _ => Err("unknown operation".into()),
@@ -987,7 +996,7 @@ fn main() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![drives, scans, view, graph, health_report, get_settings, set_settings, show_status, show_preview, show_exit, backup_report, cleanup_report, cleanup_hide, cleanup_unhide_all, cleanup_run, cleanup_jobs, cleanup_ack, cleanup_unqueue, open_uninstall, load_layout, save_layout, reset_layout, is_scanning, start_scan, helper_status, set_fast_scan, reveal, open_path, timeline, projects_report, open_in_editor, open_terminal, open_url, ask_status, ask_set_key, ask_new, ask_question, agent_actions, agent_approve, agent_dismiss, agent_relocate, agent_undo, agent_locations, agent_handbook, agent_save_handbook, screensaver_status, screensaver_install])
+        .invoke_handler(tauri::generate_handler![drives, scans, view, graph, health_report, get_settings, set_settings, show_status, show_preview, show_exit, backup_report, cleanup_report, cleanup_hide, cleanup_unhide_all, cleanup_run, recycle_capacity, cleanup_jobs, cleanup_ack, cleanup_unqueue, open_uninstall, load_layout, save_layout, reset_layout, is_scanning, start_scan, helper_status, set_fast_scan, reveal, open_path, timeline, projects_report, open_in_editor, open_terminal, open_url, ask_status, ask_set_key, ask_new, ask_question, agent_actions, agent_approve, agent_dismiss, agent_relocate, agent_undo, agent_locations, agent_handbook, agent_save_handbook, screensaver_status, screensaver_install])
         .build(tauri::generate_context!())
         .expect("error while building Cartographer");
 

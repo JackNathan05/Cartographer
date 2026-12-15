@@ -7,6 +7,7 @@
   import { onMount } from 'svelte';
   import { fmtBytes, fmtAgo } from './format.js';
   import { privacy, pv } from './privacy.svelte.js';
+  import ArchiveButton from './ArchiveButton.svelte';
 
   let { onspace } = $props();
 
@@ -138,6 +139,7 @@
             <button onclick={() => run('open_terminal', { path: p.path })}>Terminal</button>
             {#if p.git?.remote}<button onclick={() => run('open_url', { url: p.git.remote })} title={privacy.on ? '' : p.git.remote}>{p.git.remote.includes('github.com') ? 'GitHub' : 'Remote'}</button>{/if}
             {#if p.dir_id}<button onclick={() => onspace?.(p.scan_id, p.dir_id)}>Space</button>{/if}
+            <ArchiveButton path={p.path} label={p.name} size={p.size} newest={lastTouch(p)} onchanged={load} />
           </div>
         </article>
       {:else}

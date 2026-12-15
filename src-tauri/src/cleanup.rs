@@ -717,6 +717,30 @@ pub fn archive_with(path: &str, item_kind: &str, prog: &Progress, permanent: boo
     log_archive(path, item_kind, &name, &zip_path, files.len(), total)
 }
 
+/// The Recycle Bin's size limit on the drive `path` is on, in bytes (0 when that drive deletes
+/// files straight away). Windows keeps it per volume, under the volume's GUID.
+pub fn recycle_capacity(path: &str) -> Option<u64> {
+    use windows_sys::Win32::Storage::FileSystem::GetVolumeNameForVolumeMountPointW;
+    let p = norm(path);
+    let root: String = p.chars().take(2).chain("\\".chars()).collect();
+    let w: Vec<u16> = root.encode_utf16().chain(Some(0)).collect();
+    let mut buf = [0u16; 64];
+    if unsafe { GetVolumeNameForVolumeMountPointW(w.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) } == 0 {
+        return None;
+    }
+    let name = String::from_utf16_lossy(&buf[..buf.iter().position(|&c| c == 0)?]);
+    let s = name.find('{')?;
+    let e = name[s..].find('}')? + s;
+    let k = RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey(format!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume\{}", &name[s..=e]))
+        .ok()?;
+    if k.get_value::<u32, _>("NukeOnDelete").unwrap_or(0) == 1 {
+        return Some(0);
+    }
+    let mb: u32 = k.get_value("MaxCapacity").ok()?;
+    Some(mb as u64 * 1024 * 1024)
+}
+
 fn log_archive(path: &str, item_kind: &str, name: &str, zip_path: &Path, files: usize, total: u64) -> Result<Action, String> {
     let zip_bytes = std::fs::metadata(zip_path).map(|m| m.len()).unwrap_or(0);
     let a = Action {
